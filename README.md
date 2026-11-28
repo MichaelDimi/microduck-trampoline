@@ -1,3 +1,22 @@
+# MicroDuck Trampoline
+
+CMU 16-709 team project. Our goal is to train MicroDuck to perform a
+trampoline-assisted backflip and land upright in MuJoCo.
+
+## Team quickstart
+
+Requires Git, uv, and Node.js 20+. The baseline has been tested on Apple
+Silicon with MuJoCo 3.10.0. Linux teammates can use the same commands.
+
+```bash
+git clone https://github.com/YOUR-USERNAME/microduck-trampoline.git
+cd microduck-trampoline
+./scripts/setup.sh
+cd microduck_local
+```
+
+See the quickstart below for examples.
+
 # Microduck Lab 🦆: RL experimentation on your Mac
 
 Train reinforcement-learning policies for the
