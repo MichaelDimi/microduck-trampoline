@@ -34,6 +34,9 @@ class BehaviorEnv(MicroduckWalkEnv):
             kwargs.setdefault("scene_xml", str(C.SCENE_ALL_XML))
         elif self.behavior.scene == "ball":
             kwargs.setdefault("scene_xml", str(C.scene_walk_ball_xml()))   # the walk scene + the kick ball
+        elif self.behavior.scene == "trampoline":
+            from ..trampoline_scene import scene_trampoline_xml
+            kwargs.setdefault("scene_xml", str(scene_trampoline_xml()))
         kwargs.setdefault("terminate_on_fall", self.behavior.terminate_on_fall)
         # Per recipe, like terminate_on_fall: locomotion turns it off (the GPU
         # stack has no z-kill; a bouncing stride dips through 0.07 m without

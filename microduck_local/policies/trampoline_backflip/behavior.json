@@ -1,0 +1,25 @@
+{
+  "behavior": "trampoline_backflip",
+  "steps": 2000000,
+  "weights": {
+    "get_air": 4.5,
+    "head_clear": 2.5,
+    "stick_it": 1.2
+  },
+  "symmetry_coef": 0.5,
+  "desired_kl": null,
+  "net_arch": "512,256,128",
+  "shared_trunk": false,
+  "n_epochs": 5,
+  "clip": null,
+  "title": "Trampoline v3 Stage 6: compliance DR + bounce + high air",
+  "group": "trampoline-v3",
+  "init_from": "runs/tramp-v3-s5",
+  "env": {
+    "MICRODUCK_EPISODE_S": "8",
+    "MICRODUCK_SPAWN_FAMILY_PROBS": "0.05,0.05,0.40",
+    "MICRODUCK_TB_SPAWN_HI": "3.0",
+    "MICRODUCK_TB_SPAWN_LO": "0.25",
+    "MICRODUCK_TRAMP_DR": "1"
+  }
+}
