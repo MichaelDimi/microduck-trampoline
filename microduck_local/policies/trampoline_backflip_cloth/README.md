@@ -13,6 +13,7 @@ files that never left Saumya's machine for the plate policy.
 | 100 trials | flip ≥ 340° | flip ≥ 298° | flip + upright 2 s | beak contact | strict proposal metric |
 |---|---|---|---|---|---|
 | drop-in 8–18 cm | 98 | 100 | **100** | 0.95 s mean | 0 |
+| drop-in 12–24 cm | 97 | 99 | **97** | 0.99 s mean | 0 |
 | standing start | 100 | 100 | **100** | 0.65 s mean | 0 |
 
 It drops onto the mat, bounces, completes the flip (touchdown at ~341°), lands
