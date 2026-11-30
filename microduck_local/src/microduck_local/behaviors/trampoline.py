@@ -1,5 +1,7 @@
 from .airflip import *  # noqa: F401,F403 — cascades the full upstream namespace
 
+from .. import trampoline_scene as _ts
+
 # ---------------------------------------------------- trampoline_backflip
 # Airborne backflip assisted by the elastic trampoline mat (trampoline.py's
 # spring-plate model, K=450 N/m, C=1.0 N*s/m). Unlike `backflip` (floor
@@ -28,7 +30,15 @@ def _tb_obs(env) -> None:
 
 
 def _tb_surface_z(env) -> float:
-    """Current world z of the trampoline jumping mat top surface."""
+    """Current world z of the trampoline mat top UNDER THE DUCK.
+
+    Plate: the rigid plate's top. Cloth: the bottom of the dent within 12 cm
+    of the trunk (trampoline_scene.cloth_surface_z) — the plate scene's floor
+    geom IS the mat, the cloth scene's is the ground 25 cm below it.
+    """
+    flex = getattr(env, "surface_flex", -1)
+    if flex >= 0:
+        return _ts.cloth_surface_z(env.model, env.data, flex, env._trunk_xpos[:2])
     return float(env.data.geom_xpos[env.floor_geom][2]) + 0.004
 
 
@@ -43,13 +53,26 @@ def _tb_airborne(env) -> bool:
 
 
 def _tb_landed_hold(env) -> float:
-    """Standing upright on both feet on the trampoline after flipping."""
+    """Standing upright on both feet on the trampoline after flipping.
+
+    Two gates added 2026-11-29 after the first cloth fine-tune
+    (teach-trampoline_backflip-cf8856) learned to finish every drop-in lying
+    ARCHED on its beak and both feet, trunk clear of the mat: both feet down,
+    zero body contacts, head on the mat for 5 s — and this term paid it
+    500-800 an episode (the 0.25 floor on `upright` times `tall`, x8), more
+    than `gentle_head` charged. A hold with the head on the mat is not a
+    stand, and a trunk past 45 deg from vertical earns nothing here.
+    """
     if env._bf_rot < _BF_DONE:
         return 0.0
     c = env.foot_contact_state
     if not (c["left"] and c["right"]) or _body_floor_contacts(env) > 0:
         return 0.0
+    if _head_on_floor(env):
+        return 0.0
     g = env._projected_gravity()
+    if float(g[2]) > -0.7:            # -1 is upright; past ~45 deg of tilt
+        return 0.0
     d2 = float(g[0] ** 2 + g[1] ** 2)
     upright = (0.25 + 0.45 * float(np.exp(-d2 / 0.5))
                + 0.30 * float(np.exp(-d2 / 0.05)))
@@ -100,8 +123,28 @@ def _tb_flip_progress(env) -> float:
 
 
 def _tb_head_clear(env) -> float:
-    """Keep the head well above the trampoline mat during the flip."""
-    if not (0.2 < env._bf_rot < 5.0):
+    """Keep the head well above the trampoline mat during the flip.
+
+    Open from 0.2 rad until the flip is done, and past that until the feet
+    are down. The old gate closed at 5.0 rad (286 deg) and that is BEFORE a
+    drop-in flip's beak brush: surveyed with the stage-6 clone (2026-11-29,
+    10 episodes each), first contact comes at 291-337 deg on the plate and
+    280-325 deg on the cloth, so the term paid in 0 of 95 plate brush frames
+    and 10 of 274 cloth ones — zero gradient exactly where the strict metric
+    fails. Standing starts brush earlier (170-232 deg) and were covered.
+    """
+    rot = env._bf_rot
+    if rot <= 0.2:
+        return 0.0
+    # AIRBORNE ONLY, at every angle. With the feet down this paid a duck
+    # that started a flip, aborted, and stood with its head high while the
+    # rotation counter sat above 0.2 rad: ~0.95/step for whole episodes in
+    # teach-trampoline_backflip-74dd96 / 0cb521 (x3 = more than a finished
+    # flip earns), and flip_progress fell 1.58 -> 0.31 as the policy took it.
+    # The flight is what this term is for; landed_hold / stand_pose pay the
+    # ground.
+    c = env.foot_contact_state
+    if c["left"] or c["right"]:
         return 0.0
     hz = float(env.data.xpos[_jaw_bid(env)][2]) - _tb_surface_z(env)
     return float(np.clip((hz - 0.05) / 0.10, 0.0, 1.0))
@@ -156,15 +199,84 @@ def _tb_no_jaw_parking_pen(env) -> float:
     return -min((0.12 - z) / 0.06, 1.0)
 
 
+def _tb_stuck_landing(env) -> float:
+    """ONE-TIME bonus at the first both-feet touchdown after the flip, for
+    arriving on the feet with the rotation complete and the trunk upright.
+
+    Asked for on 2026-11-29 after run 1221fb: the flip survived but the duck
+    touched down at 300-343 deg on its heels, tipped onto the beak and
+    wobbled. Nothing priced that instant — flip_progress pays rotation
+    wherever it ends and landed_hold starts only once it is already standing.
+    Pays (rot / 2pi)^2 x uprightness, once per episode (the rotation latch
+    allows one completion), nothing with the head on the mat.
+    """
+    if getattr(env, "_tb_td_paid", False) or env._bf_rot < 4.9:
+        return 0.0
+    c = env.foot_contact_state
+    if not (c["left"] and c["right"]):
+        return 0.0
+    env._tb_td_paid = True
+    if _head_on_floor(env):
+        return 0.0
+    g = env._projected_gravity()
+    if float(g[2]) > -0.5:
+        return 0.0
+    d2 = float(g[0] ** 2 + g[1] ** 2)
+    upright = float(np.exp(-d2 / 0.3))
+    done = float(np.clip(env._bf_rot / _BF_FULL, 0.0, 1.0)) ** 2
+    return done * upright
+
+
+def _tb_head_rest_terminates(env) -> bool:
+    """End the episode once the head has RESTED on the mat for
+    MICRODUCK_TB_HEAD_REST_S seconds (0 = off, the default).
+
+    Every cloth run so far — seven fine-tunes and the from-scratch chain's
+    stages 1 and 2 — settled into a beak-supported pose (a 65 deg lean or a
+    lie-back on beak and feet) and sat in it for 5 s of every episode at
+    -2.4/step, because it is easy to balance in and leaving it means falling
+    first. A pose nothing can be earned from after 0.5 s has no basin: this
+    is the termination for that, with a grace long enough for the flip's own
+    0.2-0.3 s brush at the bottom of the arc.
+    """
+    limit = float(_spawn_knob(env, "MICRODUCK_TB_HEAD_REST_S", "0") or 0)
+    if limit <= 0:
+        return False
+    n = getattr(env, "_tb_head_rest", 0)
+    n = n + 1 if _head_on_floor(env) else 0
+    env._tb_head_rest = n
+    return n * C.CTRL_DT >= limit
+
+
 def _tb_reset(env) -> None:
-    """Optionally randomize trampoline spring stiffness/damping per episode."""
-    if not os.environ.get("MICRODUCK_TRAMP_DR"):
+    """Per-episode mat compliance DR (MICRODUCK_TRAMP_DR), and on the cloth
+    the tension re-assert the walk env's own DR reset would otherwise undo."""
+    # Armed per episode — except for a 'landed' spawn, which starts already
+    # on its feet with the flip credited and has no touchdown to pay for
+    # (this hook runs AFTER the spawn family, so it decides).
+    env._tb_td_paid = getattr(env, "last_spawn", "") == "landed"
+    env._tb_head_rest = 0
+    flex = getattr(env, "surface_flex", -1)
+    if flex >= 0:
+        # mj_setConst (DR reset, BAM) recomputes the rest lengths from the
+        # stretched grid and slackens the mat: rebound 10.8 -> 7.4 cm.
+        _ts.reassert_pretension(env.model)
+    if not _spawn_knob(env, "MICRODUCK_TRAMP_DR"):
+        return
+    r = env._rng
+    if flex >= 0:
+        # The stretch stiffness is the live field (x1.5 reproduces young 9e6
+        # exactly; edge damping is inert). SOFTER ONLY: at the 0.5 ms step
+        # the fitted mat is at the stability edge — x1.05 blows up, x0.6
+        # does not (2026-11-29) — so the band is the plate's 300/450 lower
+        # half. Scaled from the compile-time values so draws never compound.
+        base = _ts.cloth_pristine_stiffness(env.model)
+        env.model.flex_stiffness[:] = base * r.uniform(0.67, 1.0)
         return
     try:
         j = env.model.joint("spring")
     except KeyError:
         return
-    r = env._rng
     env.model.jnt_stiffness[j.id] = r.uniform(300.0, 480.0)
     env.model.dof_damping[j.dofadr[0]] = r.uniform(0.8, 1.3)
 
@@ -172,14 +284,26 @@ def _tb_reset(env) -> None:
 def _tb_spawn_landed(env):
     """Standing upright on the trampoline with flip credited."""
     env._bf_rot = _BF_FULL
+    # No touchdown to pay for: the duck is spawned already landed. Without
+    # this the one-time bonus fired on step 1 of every landed spawn (a flat
+    # 40/episode in the stage-1 trace of chain f338fa — no gradient, but a
+    # number that lies about what the stage earns).
+    env._tb_td_paid = True
     return env._get_obs()
 
 
 def _tb_spawn_bounce(env):
-    """Dropped upright onto the trampoline to practice bounce-launch absorption."""
+    """Dropped upright onto the trampoline to practice bounce-launch absorption.
+
+    MICRODUCK_TB_DROP_LO/HI (m above the standing pose) pick the window: the
+    chain's default is 8-26 cm; the cloth drop-in stages start at 8-18 cm,
+    the window Saumya's plate policy landed 0/3 of on the cloth.
+    """
     r = env._rng
     rq = env._root_qpos
-    env.data.qpos[rq + 2] += r.uniform(0.08, 0.26)
+    lo = float(_spawn_knob(env, "MICRODUCK_TB_DROP_LO", "0.08"))
+    hi = float(_spawn_knob(env, "MICRODUCK_TB_DROP_HI", "0.26"))
+    env.data.qpos[rq + 2] += r.uniform(lo, hi)
     env.data.qvel[:] = 0.0
     mujoco.mj_forward(env.model, env.data)
     env.prev_joint_vel = env._joint_vel().copy()
@@ -272,6 +396,8 @@ _register(Behavior(
                    1.0, _af_head_straight),
         RewardTerm("land_tall", "Points for opening the legs before touching down",
                    2.5, _bf_land_tall),
+        RewardTerm("stuck_landing", "One-time bonus for touching down on both feet, upright, with the flip complete",
+                   25.0, _tb_stuck_landing),
         RewardTerm("stand_pose", "Points for finishing upright in the normal standing pose",
                    2.0, _tb_stand_pose),
         RewardTerm("body_contact", "Penalty for trunk or hips touching the trampoline",
@@ -308,6 +434,7 @@ _register(Behavior(
     state_fn=_tb_update,
     obs_fn=_tb_obs,
     reset_fn=_tb_reset,
+    terminate_fn=_tb_head_rest_terminates,
     spawn_families=((0.0, _tb_spawn_landed), (0.0, _tb_spawn_mid_air), (0.0, _tb_spawn_bounce)),
     curriculum=(
         CurriculumStage("stand steady on trampoline", 1_000_000,
@@ -338,6 +465,30 @@ _register(Behavior(
                          "MICRODUCK_SPAWN_FAMILY_PROBS": "0.05,0.10,0.10",
                          "MICRODUCK_EPISODE_S": "8"},
                         detail="75% pure standing starts on the trampoline mat, stitching pump, flip, and landing."),
+        # --- the CLOTH. Stages 1-5 are the plate (the surface Saumya's chain
+        # trained on, 10/10 there); the project is scored on the deformable
+        # mat, where that policy lands 1/1 from standing and 0/3 from 8-18 cm
+        # drops. These two stages fine-tune onto it, drop-ins first.
+        CurriculumStage("cloth drop-in bounce and flip", 2_000_000,
+                        {"MICRODUCK_TRAMP_MAT": "cloth",
+                         "MICRODUCK_TRAMP_DR": "1",
+                         "MICRODUCK_TB_DROP_LO": "0.08",
+                         "MICRODUCK_TB_DROP_HI": "0.18",
+                         "MICRODUCK_TB_SPAWN_LO": "0.25",
+                         "MICRODUCK_TB_SPAWN_HI": "3.0",
+                         "MICRODUCK_SPAWN_FAMILY_PROBS": "0.05,0.15,0.80",
+                         "MICRODUCK_EPISODE_S": "6"},
+                        detail="Dropped 8-18 cm onto the cloth mat: absorb the dent, launch, flip, land — the drops the plate policy failed."),
+        CurriculumStage("cloth flip from standing", 2_000_000,
+                        {"MICRODUCK_TRAMP_MAT": "cloth",
+                         "MICRODUCK_TRAMP_DR": "1",
+                         "MICRODUCK_TB_DROP_LO": "0.08",
+                         "MICRODUCK_TB_DROP_HI": "0.26",
+                         "MICRODUCK_TB_SPAWN_LO": "0.25",
+                         "MICRODUCK_TB_SPAWN_HI": "3.0",
+                         "MICRODUCK_SPAWN_FAMILY_PROBS": "0.05,0.10,0.35",
+                         "MICRODUCK_EPISODE_S": "8"},
+                        detail="Half standing starts on the cloth: pump, flip and land from a stand, drop-ins kept in the mix."),
     ),
 ))
 

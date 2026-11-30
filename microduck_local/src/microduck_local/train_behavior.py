@@ -457,11 +457,15 @@ def build_parser() -> argparse.ArgumentParser:
                          "is the only currency a CPU trainer has — but the mirrored sample "
                          "reuses the original's old_log_prob, so its importance ratio is "
                          "biased. OFF until an A/B says otherwise")
-    ap.add_argument("--checkpoint-every", type=int, default=0, metavar="STEPS",
+    ap.add_argument("--checkpoint-every", type=int,
+                    default=int(os.environ.get("MICRODUCK_CHECKPOINT_EVERY") or 0),
+                    metavar="STEPS",
                     help="keep a numbered checkpoint this often so `select-run` can "
                          "score the whole run on ACHIEVED GROUND SPEED afterwards. "
                          "0 (default) = off, and live.onnx/model.zip keep being "
-                         "overwritten as before")
+                         "overwritten as before. $MICRODUCK_CHECKPOINT_EVERY sets it "
+                         "for a lab-launched job, which passes no flags (the same "
+                         "escape hatch as MICRODUCK_LR_START)")
     return ap
 
 

@@ -35,8 +35,13 @@ class BehaviorEnv(MicroduckWalkEnv):
         elif self.behavior.scene == "ball":
             kwargs.setdefault("scene_xml", str(C.scene_walk_ball_xml()))   # the walk scene + the kick ball
         elif self.behavior.scene == "trampoline":
-            from ..trampoline_scene import scene_trampoline_xml
-            kwargs.setdefault("scene_xml", str(scene_trampoline_xml()))
+            from ..trampoline_scene import CLOTH_DT, mat_kind, scene_trampoline_xml
+            mat = mat_kind(spawn_overrides)
+            kwargs.setdefault("scene_xml", str(scene_trampoline_xml(mat)))
+            if mat == "cloth":
+                # The deformable mat is unstable above 0.5 ms (trampoline_scene
+                # has the measurement); the control step stays 20 ms.
+                kwargs.setdefault("physics_dt", CLOTH_DT)
         kwargs.setdefault("terminate_on_fall", self.behavior.terminate_on_fall)
         # Per recipe, like terminate_on_fall: locomotion turns it off (the GPU
         # stack has no z-kill; a bouncing stride dips through 0.07 m without
@@ -104,6 +109,12 @@ class BehaviorEnv(MicroduckWalkEnv):
              t.weight, t.fn)
             for t in self._terms)
         super().__init__(**kwargs)
+        # A trampoline scene with a cloth mat: tension it once per model and
+        # tell the contact scans where the surface is (surface_flex). The
+        # plate scene returns -1 and nothing changes for it.
+        if self.behavior.scene == "trampoline":
+            from ..trampoline_scene import prepare_cloth_model
+            self.surface_flex = prepare_cloth_model(self.model)
         # Flat-foot reference: super().__init__ leaves the model posed at the
         # STAND keyframe (that's how stand_z is measured), so each foot's
         # foot-frame gravity right now IS what "flat on the floor" looks like.

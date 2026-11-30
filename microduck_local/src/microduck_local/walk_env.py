@@ -323,6 +323,11 @@ class MicroduckWalkEnv(gym.Env):
         model: mujoco.MjModel | None = None,  # adopt an already-compiled model
                                         # instead of compiling a private ~138 MB
                                         # copy. See `shared_model_scope`.
+        physics_dt: float | None = None,  # physics step; None = the contract's
+                                        # 5 ms. A scene with a deformable mat
+                                        # (trampoline_scene, cloth) needs 0.5 ms;
+                                        # the 20 ms control step is kept by
+                                        # taking CTRL_DT / physics_dt substeps.
         # ---- domain randomization knobs, upstream velocity cfg defaults.
         # All of them are inert when domain_rand=False.
         mass_scale_range: tuple[float, float] = MASS_SCALE_RANGE,
@@ -386,7 +391,19 @@ class MicroduckWalkEnv(gym.Env):
             self._model_shared = False
         self.model = (model if model is not None
                       else mujoco.MjModel.from_xml_path(str(scene)))
-        self.model.opt.timestep = C.PHYSICS_DT
+        # The physics step is the contract's 5 ms unless the scene asks for a
+        # finer one. The cloth trampoline mat is unstable above 0.5 ms under
+        # every MuJoCo integrator (measured 2026-11-29: the pretensioned mesh
+        # blows up 13-28 ms into the sim, before anything touches it), so it
+        # runs 40 substeps per control step where a rigid scene runs 4. The
+        # control step itself never moves: CTRL_DT is the policy's contract.
+        self.physics_dt = float(physics_dt) if physics_dt else C.PHYSICS_DT
+        self.n_substeps = int(round(C.CTRL_DT / self.physics_dt))
+        if abs(self.n_substeps * self.physics_dt - C.CTRL_DT) > 1e-9:
+            raise ValueError(
+                f"physics_dt {self.physics_dt} does not divide the control "
+                f"step {C.CTRL_DT}")
+        self.model.opt.timestep = self.physics_dt
         # Upstream's integrator / solver budget (see UPSTREAM_* above for the
         # measurement). NOTE: scripts/infer_policy.py, the deployment
         # rehearsal, runs the XML default (Euler / 100 / 50) — a deliberate
@@ -460,6 +477,13 @@ class MicroduckWalkEnv(gym.Env):
         floor_id = _need(self.model, mujoco.mjtObj.mjOBJ_GEOM,
                          spec.floor_geom, spec.id)
         self.floor_geom = floor_id
+        # A deformable ground SURFACE besides the floor geom: the flex id of
+        # the cloth trampoline mat (trampoline_scene.prepare_cloth_model sets
+        # it), -1 when the scene has none. A contact with a flex reports geom
+        # -1 on the mat's side, so every `geom == floor` scan would read a
+        # duck standing on the cloth as airborne. `_surface_partners` is the
+        # one scan that sees both.
+        self.surface_flex = -1
         # One id per side for the duck; the G1 carries seven capsules a foot.
         self.foot_geom_ids = {
             side: tuple(_need(self.model, mujoco.mjtObj.mjOBJ_GEOM, n, spec.id)
@@ -654,7 +678,7 @@ class MicroduckWalkEnv(gym.Env):
             # and stacking both would double-count it.
             self.bam = BamXL330Actuator(
                 self.model, self.data, self.robot.joint_names,
-                dt=C.PHYSICS_DT,
+                dt=self.physics_dt,
                 rng=np.random.default_rng(seed),
                 delay_min_lag=3 if action_delay else 0,
                 delay_max_lag=6 if action_delay else 0,
@@ -918,13 +942,13 @@ class MicroduckWalkEnv(gym.Env):
         if self.bam is None:
             motor = self._motor
             if motor is None:
-                for _ in range(C.DECIMATION):
+                for _ in range(self.n_substeps):
                     mujoco.mj_step(self.model, self.data)
             else:
                 # PER SUBSTEP, not per control step: this is where upstream's
                 # own runner recomputes the envelope, and 5 ms of a 1.2 m
                 # robot falling is ~40 mrad of hip travel.
-                for _ in range(C.DECIMATION):
+                for _ in range(self.n_substeps):
                     motor.before_step()
                     mujoco.mj_step(self.model, self.data)
         else:
@@ -932,7 +956,7 @@ class MicroduckWalkEnv(gym.Env):
             # debug code) but drives nothing: the BAM path neutralizes the MJCF
             # servos and applies its own torque per substep.
             self.bam.set_target(self.data.ctrl)
-            for _ in range(C.DECIMATION):
+            for _ in range(self.n_substeps):
                 self.bam.before_step()
                 mujoco.mj_step(self.model, self.data)
 
@@ -1115,10 +1139,64 @@ class MicroduckWalkEnv(gym.Env):
 
     # ---------------------------------------------------------------- rewards
 
+    def _surface_partners(self) -> list[int]:
+        """Geom ids touching the ground surface this step: the floor geom and,
+        when the scene has one (`surface_flex` >= 0), the deformable mat.
+
+        MuJoCo reports a geom-flex contact with the geom's id on one side and
+        -1 on the other, naming the flex in `contact.flex` instead — so the
+        plain floor scans in `_foot_contacts` and the headstand helpers never
+        see it. Memoized per step like `_foot_contacts`' siblings. One id per
+        contact row, so a foot resting across several mat elements appears
+        several times; callers that count should count distinct bodies.
+        """
+        cache = self._step_cache if self._cache_active else None
+        if cache is not None:
+            v = cache.get("surface_partners")
+            if v is not None:
+                return v
+        out: list[int] = []
+        n = int(self.data.ncon)
+        if n:
+            con = self.data.contact
+            g1 = con.geom1.tolist()
+            g2 = con.geom2.tolist()
+            floor = self.floor_geom
+            mat = self.surface_flex
+            fl = con.flex.tolist() if mat >= 0 else None
+            for i in range(n):
+                a = g1[i]
+                b = g2[i]
+                if a == floor:
+                    out.append(b)
+                elif b == floor:
+                    out.append(a)
+                elif fl is not None:
+                    f0, f1 = fl[i]
+                    if a < 0 and f0 == mat:
+                        out.append(b)
+                    elif b < 0 and f1 == mat:
+                        out.append(a)
+        if cache is not None:
+            cache["surface_partners"] = out
+        return out
+
     def _foot_contacts(self) -> dict[str, bool]:
         n = int(self.data.ncon)
         if n == 0:
             return {"left": False, "right": False}
+        if self.surface_flex >= 0:
+            # Deformable mat: the one scan that sees flex contacts. The rigid
+            # path below stays verbatim (test_step_perf_parity pins it).
+            sides = self._foot_side
+            lc = rc = False
+            for other in self._surface_partners():
+                side = sides.get(other)
+                if side == "left":
+                    lc = True
+                elif side == "right":
+                    rc = True
+            return {"left": lc, "right": rc}
         # Plain int loop over tolist'ed geom ids: ncon is small (typically
         # 2-10), where the old six-temporary vectorized masks cost more than
         # the comparisons they saved. Same booleans by construction (a foot

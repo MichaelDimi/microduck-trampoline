@@ -1,0 +1,19 @@
+{
+  "text": "trampoline backflip",
+  "steps": 10000000,
+  "weights": {
+    "get_air": 4.5,
+    "head_clear": 3.0,
+    "stick_it": 1.2,
+    "gentle_head": 4.0,
+    "stuck_landing": 40.0
+  },
+  "env": {
+    "MICRODUCK_TRAMP_MAT": "cloth",
+    "MICRODUCK_TRAMP_DR": "1",
+    "MICRODUCK_ACTUATOR": "xml",
+    "MICRODUCK_TB_DROP_LO": "0.12",
+    "MICRODUCK_TB_DROP_HI": "0.24",
+    "MICRODUCK_CHECKPOINT_EVERY": "500000"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "behavior": "trampoline_backflip",
+  "steps": 0,
+  "weights": {
+    "get_air": 4.5,
+    "head_clear": 2.5,
+    "stick_it": 1.2
+  },
+  "env": {
+    "MICRODUCK_EPISODE_S": "8",
+    "MICRODUCK_SPAWN_FAMILY_PROBS": "0.05,0.05,0.40",
+    "MICRODUCK_TB_SPAWN_HI": "3.0",
+    "MICRODUCK_TB_SPAWN_LO": "0.25",
+    "MICRODUCK_TRAMP_DR": "1"
+  },
+  "title": "Trampoline backflip on the CLOTH mat (Saumya's policy, cloth-fitted clone)",
+  "description": "Saumya's trampoline_backflip policy (policies/trampoline_backflip/policy.onnx) distilled inside the cloth drop-in env with `distill --behavior trampoline_backflip` (250 episodes, actor mse 0.00014 rad^2, critic fitted on cloth returns). The drop-flip-land deliverable of 2026-11-29: see README.md.",
+  "group": "trampoline-v3",
+  "distilled_from": "policies/trampoline_backflip/policy.onnx"
+}

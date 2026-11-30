@@ -49,9 +49,36 @@ from .robots import registry
 from .train import RUNS_DIR
 
 
+def behavior_env_factory(behavior_id: str):
+    """The env a DUCK TRICK clones inside: `BehaviorEnv` under the trainer's
+    own kwargs (train_behavior.make_env: no DR, no random yaw, the XML
+    servos), so the student is fitted on the distribution the fine-tune will
+    run. Stage knobs (spawn mix, drop window, the mat) ride the process
+    environment exactly as they do for the trainer subprocess.
+
+    Why this exists: the duck's `Body.env_class` refuses any `--task` by
+    design (its tasks are reward recipes, not env subclasses), so a shipped
+    trick policy — Saumya's `trampoline_backflip` ONNX, whose trainable
+    checkpoint never left his machine — had no way back into PPO. The ONNX
+    carries the actor and the normalizer; cloning it here rebuilds both plus
+    a critic fitted on its returns, which is what `--init-from` needs.
+    """
+    from .behaviors import BEHAVIORS, BehaviorEnv
+
+    b = BEHAVIORS[behavior_id]
+
+    def make(**kw):
+        kw = {"max_episode_s": b.episode_s, "domain_rand": False,
+              "random_yaw": False, "obs_noise": False, "action_delay": False, **kw}
+        return BehaviorEnv(behavior_id, **kw)
+    make.__name__ = f"BehaviorEnv[{behavior_id}]"
+    return make
+
+
 def collect(teacher: str, episodes: int, cmd_lo: float, cmd_hi: float,
             seed: int = 0, gamma: float = 0.99, head_cmd_ranges: tuple | None = None,
             robot: str = "microduck", task: str = "walk",
+            env_factory=None,
             ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Roll the teacher out and record (raw obs, action, discounted return).
 
@@ -80,14 +107,19 @@ def collect(teacher: str, episodes: int, cmd_lo: float, cmd_hi: float,
 
     sess = ort.InferenceSession(teacher, providers=["CPUExecutionProvider"])
     inp = sess.get_inputs()[0].name
-    kw = dict(obs_noise=True, domain_rand=True, action_delay=True,
-              random_yaw=True, seed=seed)
-    if robot == "microduck":
-        kw["head_cmd_ranges"] = head_cmd_ranges     # a duck command slot
-    # Cloning happens in the env the fine-tune will run, which is what makes
-    # a TASK clone possible: collected in the stand env the teacher is asked
-    # for nothing, so what gets cloned IS the idle.
-    env = env_class(robot, task)(**kw)
+    if env_factory is not None:
+        # A trick: the behavior env under the trainer's kwargs (see
+        # behavior_env_factory). Noise/DR are that factory's call.
+        env = env_factory(seed=seed)
+    else:
+        kw = dict(obs_noise=True, domain_rand=True, action_delay=True,
+                  random_yaw=True, seed=seed)
+        if robot == "microduck":
+            kw["head_cmd_ranges"] = head_cmd_ranges     # a duck command slot
+        # Cloning happens in the env the fine-tune will run, which is what makes
+        # a TASK clone possible: collected in the stand env the teacher is asked
+        # for nothing, so what gets cloned IS the idle.
+        env = env_class(robot, task)(**kw)
     want = int(env.observation_space.shape[0])
     shape = sess.get_inputs()[0].shape
     if len(shape) == 2 and isinstance(shape[1], int) and int(shape[1]) != want:
@@ -187,7 +219,9 @@ def fit(obs: np.ndarray, act: np.ndarray, out: Path, epochs: int = 40,
         task: str = "walk", allow_dead: tuple[str, ...] = (),
         env_kwargs: dict | None = None,
         joint_weights: np.ndarray | None = None,
-        sample_weights: np.ndarray | None = None) -> float:
+        sample_weights: np.ndarray | None = None,
+        env_factory=None,
+) -> float:
     """Fit a fresh SB3 policy to the teacher's actions; save a warm-start run.
 
     With `returns`, the CRITIC is fitted too, on the teacher's own discounted
@@ -226,7 +260,7 @@ def fit(obs: np.ndarray, act: np.ndarray, out: Path, epochs: int = 40,
     from .train import env_class
     from .train_behavior import LR_END, LR_START, linear_decay
 
-    cls = env_class(robot, task)
+    cls = env_factory if env_factory is not None else env_class(robot, task)
     dead_slots(obs, robot, allow_dead)
     # ENV KWARGS, because the student's INPUT WIDTH comes from this env and
     # not from `obs`. Built bare, it is always the task's default — so a
@@ -518,19 +552,30 @@ def main() -> None:
     ap.add_argument("--no-critic", action="store_true",
                     help="clone only the actor, as before the critic fit existed "
                          "(the A/B baseline: that arm's fine-tune fell 100%% of episodes)")
+    ap.add_argument("--behavior", default=None,
+                    help="clone a DUCK TRICK's ONNX inside its BehaviorEnv (the "
+                         "trainer's own kwargs; stage knobs via MICRODUCK_* env vars), "
+                         "e.g. a shipped policies/<trick>/policy.onnx whose model.zip "
+                         "is gone. The run it writes is what train-behavior "
+                         "--init-from takes.")
     args = ap.parse_args()
+    factory = behavior_env_factory(args.behavior) if args.behavior else None
+    task = args.behavior or args.task
 
     print(f"collecting from {args.teacher} ...")
     obs, act, ret = collect(args.teacher, args.episodes, args.cmd_lo, args.cmd_hi,
                             seed=args.seed,
                             head_cmd_ranges=_head_ranges(args.head_range),
-                            robot=args.robot, task=args.task)
+                            robot=args.robot, task=task, env_factory=factory)
     print(f"  {len(obs)} transitions; teacher |action| mean {np.abs(act).mean():.3f}; "
           f"return mean {ret.mean():.1f}")
     out = RUNS_DIR / args.run_name
+    # A trick pins its twist and head commands to zero (BehaviorEnv), so those
+    # slots are legitimately flat; the phase slots (body_pose_cmd) must move.
+    allow = ("twist_cmd", "head_pose_cmd") if args.behavior else ()
     mse = fit(obs, act, out, epochs=args.epochs, seed=args.seed,
               returns=None if args.no_critic else ret, robot=args.robot,
-              task=args.task)
+              task=task, env_factory=factory, allow_dead=allow)
     print(f"done: {out}  (final mse {mse:.5f} rad^2)")
 
 

@@ -31,7 +31,15 @@ def _head_on_floor(env) -> bool:
     heads = _head_bodies(env)
     v = False
     n = int(env.data.ncon)
-    if n:
+    if n and getattr(env, "surface_flex", -1) >= 0:
+        # Deformable mat (the cloth trampoline): flex contacts carry geom -1,
+        # so only the env's surface scan sees them.
+        bodyid = env.model.geom_bodyid
+        for other in env._surface_partners():
+            if int(bodyid[other]) in heads:
+                v = True
+                break
+    elif n:
         con = env.data.contact
         g1 = con.geom1.tolist()
         g2 = con.geom2.tolist()
@@ -77,7 +85,16 @@ def _body_floor_contacts(env) -> int:
     heads, feet = _head_bodies(env), _feet_body_ids(env)
     v = 0
     n = int(env.data.ncon)
-    if n:
+    if n and getattr(env, "surface_flex", -1) >= 0:
+        # Deformable mat: see _head_on_floor. One row per mat element touched,
+        # so a trunk lying across the cloth counts several — the same
+        # "how much of it is down" reading the rigid floor gives.
+        bodyid = env.model.geom_bodyid
+        for other in env._surface_partners():
+            bid = int(bodyid[other])
+            if bid not in heads and bid not in feet:
+                v += 1
+    elif n:
         con = env.data.contact
         g1 = con.geom1.tolist()
         g2 = con.geom2.tolist()
