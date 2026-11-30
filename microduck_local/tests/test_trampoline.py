@@ -329,3 +329,18 @@ def test_resting_on_the_beak_ends_the_episode_only_when_the_knob_is_set():
         assert T._tb_head_rest_terminates(env) is False and env._tb_head_rest == 0   # a brush resets it
     finally:
         env._cache_active = False; env._step_cache.clear()
+
+
+def test_calm_landed_charges_only_with_both_feet_down():
+    from microduck_local.behaviors import trampoline as T
+
+    env = _cloth_env(MICRODUCK_SPAWN_FAMILY_PROBS="0.0,0.0,0.0")
+    env.reset(seed=0)
+    env._bf_rot = 5.6                                   # 320 deg, still turning
+    env._gyro = np.array([0.0, -6.0, 0.0], dtype=np.float32)
+    env.foot_contact_state = {"left": False, "right": False}
+    assert T._tb_calm_landed_pen(env) == 0.0            # airborne: the flip's business
+    env.foot_contact_state = {"left": True, "right": True}
+    assert T._tb_calm_landed_pen(env) < -0.5            # landed and spinning: charged
+    env._gyro = np.zeros(3, dtype=np.float32)
+    assert T._tb_calm_landed_pen(env) == 0.0            # landed and still: nothing

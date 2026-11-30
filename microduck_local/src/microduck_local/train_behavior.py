@@ -633,6 +633,17 @@ def main() -> None:
         # continued on the cool fine-tune schedule instead of resuming its own.
         resume = prev.resolve() == out.resolve()
         venv = VecNormalize.load(str(prev / "vecnormalize.pkl"), venv)
+        # MICRODUCK_FREEZE_OBS_NORM=1: keep the loaded observation statistics
+        # fixed for a cross-dir fine-tune. SB3 leaves `training=True` after
+        # load, so the running mean/var keep moving under the policy for the
+        # whole run — the one mechanism that fits every warm start of
+        # 2026-11-29 peaking at 100-300k steps and sliding after (plate and
+        # cloth, three economies, two critics). A same-dir RESTART keeps
+        # training them, as before.
+        if os.environ.get("MICRODUCK_FREEZE_OBS_NORM", "") not in ("", "0") \
+                and prev.resolve() != out.resolve():
+            venv.training = False
+            print("obs normalizer FROZEN for this fine-tune (MICRODUCK_FREEZE_OBS_NORM)")
         # custom_objects: adopt the lean rollout forward even for checkpoints
         # saved before FastActorCriticPolicy existed (identical parameters —
         # the class only overrides forward()).

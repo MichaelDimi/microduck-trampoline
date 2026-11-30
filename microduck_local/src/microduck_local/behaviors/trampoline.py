@@ -175,6 +175,25 @@ def _tb_tuck_spin(env) -> float:
     return _af_tuck_spin(env)
 
 
+def _tb_calm_landed_pen(env) -> float:
+    """Stillness once LANDED (<= 0): the floor backflip's calm_landed, gated
+    on both feet being down instead of on the rotation counter.
+
+    The inherited term switches on at 298 deg of rotation, feet or no feet,
+    so at any real weight it charges the spin of the last 60 deg of the
+    flip while the duck is still in the air. Weighted 8 on the plate
+    (run 0b189b) the policy answered by braking its rotation early: lean at
+    touchdown +20 -> +30 deg, upright holds 10/10 -> 0/10, post-landing swing
+    98 -> 223 deg. The flight is the flip's business; this prices the ground.
+    """
+    if env._bf_rot < _BF_DONE:
+        return 0.0
+    c = env.foot_contact_state
+    if not (c["left"] and c["right"]):
+        return 0.0
+    return _upright(env) * -0.06 * float((env._gyro ** 2).sum())
+
+
 def _tb_body_contact_pen(env) -> float:
     """Penalty for trunk/hips/legs touching the trampoline mat (<= 0)."""
     n = _body_floor_contacts(env)
@@ -411,7 +430,7 @@ _register(Behavior(
         RewardTerm("stick_it", "Penalty for still rolling once the flip completes",
                    0.75, _bf_brake_pen, is_penalty=True),
         RewardTerm("calm_landed", "Penalty for wobbling after landing",
-                   1.0, _bf_calm_landed_pen, is_penalty=True),
+                   1.0, _tb_calm_landed_pen, is_penalty=True),
         RewardTerm("no_jaw_parking", "Penalty for resting the jaw on the trampoline before flipping",
                    1.0, _tb_no_jaw_parking_pen, is_penalty=True),
         RewardTerm("stay_home", "Penalty for drifting off the center of the trampoline",

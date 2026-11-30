@@ -58,6 +58,32 @@ launch skill this chain lacked) is on branch `claude/sharp-taussig-19b8aa`.
 
 ---
 
+## 2026-11-29, late: why every fine-tune slid, and the run that did not
+
+Three plate fine-tunes in a row (`train-behavior` at ~7,000 steps/s on the
+plate, 5 min per 2 M steps, scored on the original seeds):
+
+| run | change | best checkpoint | final (2 M) |
+|---|---|---|---|
+| 0b189b | `calm_landed` 1 -> 8, `stuck_landing` 25 -> 60 | 100 k: 9/10 holds | 0/10 holds, swing 223 deg |
+| e5efba | + `calm_landed` gated on BOTH FEET DOWN (it was gated on the rotation counter and charged the spin in the air) | 100 k: 10/10 holds, beak 0.27 s | 2/10 holds, swing 265 deg |
+| **38af94** | + `MICRODUCK_FREEZE_OBS_NORM=1` | — | **10/10 holds, beak 0.24 s, body 0.01 s; every checkpoint 8-10/10** |
+
+**The slide was the observation normalizer.** A warm start loads
+`vecnormalize.pkl` and SB3 leaves it `training=True`, so its running
+mean/variance keep moving under the policy for the whole run. Every warm
+start of the day — plate and cloth, three economies, two critics — peaked at
+100-300 k and then degraded; with the statistics frozen the same recipe
+holds its gains through 2 M. `train_behavior.py` has the knob; it is on in
+`scripts/teach_plate_dropin.json`.
+
+The user's eye drove the two reward changes: the post-landing swing (95-98
+deg peak-to-peak, priced at -0.04/step) and the forward lean at touchdown
+(+12-20 deg). With 38af94: lean +11 deg plate / +9 cloth, swing 121 / 71.
+What the intermediate run had taught (0.42 m of backward travel, 8/10 off
+the mat, landing the drop on its trunk base) is measured in the log below
+and gone in 38af94 — see the probe table in the chat log of that evening.
+
 ## Status 2026-11-29 (evening): cloth tuned, trainer wired, ready to launch
 
 Everything below Phase 0-2 of the original plan is DONE and measured; what

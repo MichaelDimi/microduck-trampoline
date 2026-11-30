@@ -1,0 +1,26 @@
+{
+  "text": "trampoline backflip",
+  "initFrom": "tramp-clone-plate",
+  "steps": 2000000,
+  "weights": {
+    "get_air": 4.5,
+    "head_clear": 3.0,
+    "stick_it": 1.2,
+    "gentle_head": 4.0,
+    "stuck_landing": 60.0,
+    "calm_landed": 8.0
+  },
+  "env": {
+    "MICRODUCK_TRAMP_MAT": "plate",
+    "MICRODUCK_TRAMP_DR": "1",
+    "MICRODUCK_ACTUATOR": "xml",
+    "MICRODUCK_TB_DROP_LO": "0.12",
+    "MICRODUCK_TB_DROP_HI": "0.24",
+    "MICRODUCK_TB_SPAWN_LO": "0.25",
+    "MICRODUCK_TB_SPAWN_HI": "5.7",
+    "MICRODUCK_SPAWN_FAMILY_PROBS": "0.05,0.25,0.70",
+    "MICRODUCK_EPISODE_S": "6",
+    "MICRODUCK_CHECKPOINT_EVERY": "100000",
+    "MICRODUCK_FREEZE_OBS_NORM": "1"
+  }
+}

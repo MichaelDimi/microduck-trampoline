@@ -49,7 +49,7 @@ from .robots import registry
 from .train import RUNS_DIR
 
 
-def behavior_env_factory(behavior_id: str):
+def behavior_env_factory(behavior_id: str, weight_overrides: dict | None = None):
     """The env a DUCK TRICK clones inside: `BehaviorEnv` under the trainer's
     own kwargs (train_behavior.make_env: no DR, no random yaw, the XML
     servos), so the student is fitted on the distribution the fine-tune will
@@ -70,7 +70,10 @@ def behavior_env_factory(behavior_id: str):
     def make(**kw):
         kw = {"max_episode_s": b.episode_s, "domain_rand": False,
               "random_yaw": False, "obs_noise": False, "action_delay": False, **kw}
-        return BehaviorEnv(behavior_id, **kw)
+        # The LAUNCH's weights, not the recipe defaults: the critic is fitted
+        # on these returns, and a critic from a different economy is what
+        # wrecked the first cloth fine-tunes.
+        return BehaviorEnv(behavior_id, weight_overrides=weight_overrides, **kw)
     make.__name__ = f"BehaviorEnv[{behavior_id}]"
     return make
 
@@ -558,8 +561,13 @@ def main() -> None:
                          "e.g. a shipped policies/<trick>/policy.onnx whose model.zip "
                          "is gone. The run it writes is what train-behavior "
                          "--init-from takes.")
+    ap.add_argument("--weights-json", default=None,
+                    help="with --behavior: the reward weights the fine-tune will launch "
+                         "with (same JSON as train-behavior --weights-json), so the "
+                         "critic is fitted under that economy")
     args = ap.parse_args()
-    factory = behavior_env_factory(args.behavior) if args.behavior else None
+    weights = json.loads(args.weights_json) if args.weights_json else None
+    factory = behavior_env_factory(args.behavior, weights) if args.behavior else None
     task = args.behavior or args.task
 
     print(f"collecting from {args.teacher} ...")
