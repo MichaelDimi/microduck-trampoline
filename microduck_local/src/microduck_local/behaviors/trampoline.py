@@ -10,20 +10,68 @@ from .. import trampoline_scene as _ts
 # spin, opening before touchdown, and sticking the landing upright.
 
 
+def _tb_min_bounces(env) -> int:
+    return int(_spawn_knob(env, "MICRODUCK_TB_MIN_BOUNCES", "0") or 0)
+
+
+def _tb_flip_ready(env) -> bool:
+    min_b = _tb_min_bounces(env)
+    return min_b <= 0 or int(getattr(env, "_tb_bounces", 0)) >= min_b
+
+
 def _tb_update(env) -> None:
-    """Integrate backward pitch rotation, latching completion once past _BF_DONE."""
+    """Integrate backward pitch rotation and count clean pre-flip upright bounces."""
     w = env._gyro
     lo = _BF_DONE if env._bf_rot >= _BF_DONE else 0.0
     env._bf_rot = min(max(env._bf_rot - C.CTRL_DT * float(w[1]), lo), _BF_FULL)
 
+    env._tb_just_bounced = False
+    min_b = _tb_min_bounces(env)
+    if min_b > 0 and int(getattr(env, "_tb_bounces", 0)) < min_b:
+        c = env.foot_contact_state
+        upright_now = float(env._projected_gravity()[2]) < -0.85
+        clean_now = upright_now and not _head_on_floor(env) and _body_floor_contacts(env) == 0
+        if not (c["left"] or c["right"]):
+            surf = _tb_surface_z(env)
+            zl = float(env.data.geom_xpos[env.foot_geoms["left"]][2]) - surf
+            zr = float(env.data.geom_xpos[env.foot_geoms["right"]][2]) - surf
+            trunk_clr = float(env._trunk_xpos[2]) - surf
+            if not getattr(env, "_tb_was_air", False):
+                env._tb_was_air = True
+                env._tb_bounce_clean = clean_now
+                env._tb_air_peak = 0.0
+                env._tb_trunk_peak = 0.0
+            else:
+                env._tb_bounce_clean = bool(getattr(env, "_tb_bounce_clean", False)) and clean_now
+            if env._tb_bounce_clean:
+                env._tb_air_peak = max(float(getattr(env, "_tb_air_peak", 0.0)), min(zl, zr))
+                env._tb_trunk_peak = max(float(getattr(env, "_tb_trunk_peak", 0.0)), trunk_clr)
+        elif c["left"] and c["right"] and getattr(env, "_tb_was_air", False):
+            if (getattr(env, "_tb_bounce_clean", False)
+                    and clean_now
+                    and float(getattr(env, "_tb_air_peak", 0.0)) >= 0.035
+                    and float(getattr(env, "_tb_trunk_peak", 0.0)) >= _tb_stand_clearance(env) + 0.020
+                    and env._bf_rot < 0.5):
+                env._tb_bounces = int(getattr(env, "_tb_bounces", 0)) + 1
+                env._tb_just_bounced = True
+            env._tb_was_air = False
+            env._tb_bounce_clean = False
+            env._tb_air_peak = 0.0
+            env._tb_trunk_peak = 0.0
+
 
 def _tb_obs(env) -> None:
-    """Write onboard IMU flip progress into mirror-invariant body_cmd slots.
+    """Write onboard IMU flip progress (and optional pre-flip bounce countdown)
+    into mirror-invariant body_cmd slots.
 
     Prevents pre-flip upright (rot=0) and post-flip upright (rot=2*pi) from
-    aliasing to the exact same 61-D observation vector. Both slots (body_cmd[2]
-    = z, body_cmd[4] = pitch) do not negate under bilateral mirroring.
+    aliasing to the exact same 61-D observation vector. Slots 55, 57, 59
+    (body_cmd[0,2,4] = x, z, pitch) do not negate under bilateral mirroring.
     """
+    min_b = _tb_min_bounces(env)
+    if min_b > 0:
+        b = int(getattr(env, "_tb_bounces", 0))
+        env.body_cmd[0] = float(np.clip((min_b - b) / float(min_b), 0.0, 1.0))
     rot = float(getattr(env, "_bf_rot", 0.0))
     env.body_cmd[2] = float(np.clip(rot / _BF_FULL, 0.0, 1.0))
     env.body_cmd[4] = 1.0 if rot >= _BF_DONE else -1.0
@@ -96,7 +144,7 @@ def _tb_stand_pose(env) -> float:
 
 def _tb_get_air(env) -> float:
     """Both feet clear of the trampoline mat + mat-pump / upward launch slope."""
-    if env._bf_rot >= 4.9:
+    if not _tb_flip_ready(env) or env._bf_rot >= 4.9:
         return 0.0
     surf = _tb_surface_z(env)
     c = env.foot_contact_state
@@ -118,6 +166,8 @@ def _tb_get_air(env) -> float:
 
 def _tb_flip_progress(env) -> float:
     """Backward-rotation progress [0, 1] with linear+quadratic slope from 0."""
+    if not _tb_flip_ready(env):
+        return 0.0
     p = env._bf_rot / _BF_FULL
     return float(0.25 * p + 0.75 * (p ** 2))
 
@@ -133,6 +183,8 @@ def _tb_head_clear(env) -> float:
     and 10 of 274 cloth ones — zero gradient exactly where the strict metric
     fails. Standing starts brush earlier (170-232 deg) and were covered.
     """
+    if not _tb_flip_ready(env):
+        return 0.0
     rot = env._bf_rot
     if rot <= 0.2:
         return 0.0
@@ -152,16 +204,23 @@ def _tb_head_clear(env) -> float:
 
 def _tb_push_off(env) -> float:
     """Backward pitch rate during launch (rot < 70 deg), peaked ~8 rad/s."""
-    if env._bf_rot >= 1.2:
+    if not _tb_flip_ready(env) or env._bf_rot >= 1.2:
         return 0.0
     rate = max(0.0, -float(env._gyro[1]))
     bell = float(np.exp(-((rate - 8.0) ** 2) / (3.0 ** 2)))
     return 0.6 * bell + 0.4 * min(1.0, rate / 8.0)
 
 
+def _tb_head_throw(env) -> float:
+    """Head throw gated on pre-flip bounces when MICRODUCK_TB_MIN_BOUNCES > 0."""
+    if not _tb_flip_ready(env):
+        return 0.0
+    return _af_head_throw(env)
+
+
 def _tb_spin_back(env) -> float:
     """Airborne backward spin rate while flipping."""
-    if env._bf_rot >= _BF_DONE:
+    if not _tb_flip_ready(env) or env._bf_rot >= _BF_DONE:
         return 0.0
     if not (_tb_airborne(env) or env._bf_rot < 1.0):
         return 0.0
@@ -170,9 +229,57 @@ def _tb_spin_back(env) -> float:
 
 def _tb_tuck_spin(env) -> float:
     """Compact inertia while spinning backward in the air."""
-    if not (0.8 < env._bf_rot < 4.7) or not _tb_airborne(env):
+    if not _tb_flip_ready(env) or not (0.8 < env._bf_rot < 4.7) or not _tb_airborne(env):
         return 0.0
     return _af_tuck_spin(env)
+
+
+def _tb_bounce_apex(env) -> float:
+    """Pre-flip upright airborne clearance and upward launch while building bounce height."""
+    if _tb_flip_ready(env) or env._bf_rot >= 0.4:
+        return 0.0
+    if _head_on_floor(env) or _body_floor_contacts(env) > 0:
+        return 0.0
+    g = env._projected_gravity()
+    if float(g[2]) > -0.85:
+        return 0.0
+    c = env.foot_contact_state
+    if c["left"] or c["right"]:
+        vz = float(env.data.qvel[env._root_qvel + 2])
+        return float(_upright(env)) * (0.35 * float(np.clip((vz - 0.20) / 1.2, 0.0, 1.0)))
+    surf = _tb_surface_z(env)
+    zl = float(env.data.geom_xpos[env.foot_geoms["left"]][2]) - surf
+    zr = float(env.data.geom_xpos[env.foot_geoms["right"]][2]) - surf
+    return float(_upright(env)) * float(np.clip(min(zl, zr) / 0.16, 0.0, 1.0))
+
+
+def _tb_bounce_bonus(env) -> float:
+    """One-time bonus on each clean upright bounce, minus fall penalty on pre-flip abort."""
+    if _spawn_knob(env, "MICRODUCK_TB_PREFLIP_FALL") and not _tb_flip_ready(env):
+        if float(env._projected_gravity()[2]) > -0.65 or _head_on_floor(env):
+            return -0.5
+    return 1.0 if getattr(env, "_tb_just_bounced", False) else 0.0
+
+
+def _tb_bounce_count(env) -> float:
+    """Progress [0, 1] through the required pre-flip upright bounces."""
+    min_b = _tb_min_bounces(env)
+    if min_b <= 0 or _head_on_floor(env) or _body_floor_contacts(env) > 0:
+        return 0.0
+    if float(env._projected_gravity()[2]) > -0.85:
+        return 0.0
+    b = min(int(getattr(env, "_tb_bounces", 0)), min_b)
+    return float(_upright(env)) * (float(b) / float(min_b))
+
+
+def _tb_early_flip_pen(env) -> float:
+    """Penalty (<= 0) for pitching or tilting past ~18 deg before completing pre-flip bounces."""
+    if _tb_flip_ready(env):
+        return 0.0
+    rot_pen = float(np.clip((env._bf_rot - 0.35) / 1.0, 0.0, 1.0))
+    gz = -float(env._projected_gravity()[2])
+    tilt_pen = float(np.clip((0.95 - gz) / 0.25, 0.0, 1.0))
+    return -max(rot_pen, tilt_pen)
 
 
 def _tb_calm_landed_pen(env) -> float:
@@ -248,16 +355,13 @@ def _tb_stuck_landing(env) -> float:
 
 def _tb_head_rest_terminates(env) -> bool:
     """End the episode once the head has RESTED on the mat for
-    MICRODUCK_TB_HEAD_REST_S seconds (0 = off, the default).
-
-    Every cloth run so far — seven fine-tunes and the from-scratch chain's
-    stages 1 and 2 — settled into a beak-supported pose (a 65 deg lean or a
-    lie-back on beak and feet) and sat in it for 5 s of every episode at
-    -2.4/step, because it is easy to balance in and leaving it means falling
-    first. A pose nothing can be earned from after 0.5 s has no basin: this
-    is the termination for that, with a grace long enough for the flip's own
-    0.2-0.3 s brush at the bottom of the arc.
+    MICRODUCK_TB_HEAD_REST_S seconds (0 = off, the default), or if
+    MICRODUCK_TB_PREFLIP_FALL is set and the duck falls/touches head/body
+    before completing its pre-flip bounces.
     """
+    if _spawn_knob(env, "MICRODUCK_TB_PREFLIP_FALL") and not _tb_flip_ready(env):
+        if float(env._projected_gravity()[2]) > -0.65 or _head_on_floor(env):
+            return True
     limit = float(_spawn_knob(env, "MICRODUCK_TB_HEAD_REST_S", "0") or 0)
     if limit <= 0:
         return False
@@ -275,6 +379,13 @@ def _tb_reset(env) -> None:
     # (this hook runs AFTER the spawn family, so it decides).
     env._tb_td_paid = getattr(env, "last_spawn", "") == "landed"
     env._tb_head_rest = 0
+    env._tb_was_air = False
+    env._tb_bounce_clean = False
+    env._tb_just_bounced = False
+    env._tb_air_peak = 0.0
+    env._tb_trunk_peak = 0.0
+    spawn = getattr(env, "last_spawn", "")
+    env._tb_bounces = _tb_min_bounces(env) if spawn in ("landed", "mid_air") else 0
     flex = getattr(env, "surface_flex", -1)
     if flex >= 0:
         # mj_setConst (DR reset, BAM) recomputes the rest lengths from the
@@ -406,7 +517,15 @@ _register(Behavior(
         RewardTerm("push_off", "Points for generating backward rotation at launch",
                    2.0, _tb_push_off),
         RewardTerm("head_throw", "Points for throwing the head back at launch",
-                   2.0, _af_head_throw),
+                   2.0, _tb_head_throw),
+        RewardTerm("bounce_apex", "Pre-flip upright airborne bounce height",
+                   0.0, _tb_bounce_apex),
+        RewardTerm("bounce_bonus", "One-time bonus on each clean upright bounce",
+                   0.0, _tb_bounce_bonus),
+        RewardTerm("bounce_count", "Progress through pre-flip upright bounces",
+                   0.0, _tb_bounce_count),
+        RewardTerm("early_flip", "Penalty for flipping before completing pre-flip bounces",
+                   0.0, _tb_early_flip_pen, is_penalty=True),
         RewardTerm("spin_back", "Points for spinning backward in the air",
                    2.5, _tb_spin_back),
         RewardTerm("tuck_spin", "Points for tucking tight while spinning in mid-air",

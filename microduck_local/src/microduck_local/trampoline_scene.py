@@ -95,39 +95,133 @@ def mat_kind(overrides: dict | None = None) -> str:
     return v
 
 
+def _coil_spring_xml(
+    prefix: str,
+    cx: float,
+    cy: float,
+    z0: float,
+    z1: float,
+    radius: float,
+    wire_r: float,
+    turns: float,
+    rgba: str,
+    n_seg: int = 48,
+    indent: str = "        ",
+    extra_attrs: str = "",
+) -> str:
+    """Visual-only helical coil spring built from capsule segments."""
+    thetas = np.linspace(0.0, 2.0 * np.pi * turns, n_seg + 1)
+    zs = np.linspace(z0, z1, n_seg + 1)
+    xs = cx + radius * np.cos(thetas)
+    ys = cy + radius * np.sin(thetas)
+    attrs = f" {extra_attrs}" if extra_attrs else ""
+    segs = [
+        f'{indent}<geom name="{prefix}_{k}" type="capsule" size="{wire_r:.4f}" '
+        f'fromto="{xs[k]:.5f} {ys[k]:.5f} {zs[k]:.5f} '
+        f'{xs[k + 1]:.5f} {ys[k + 1]:.5f} {zs[k + 1]:.5f}"'
+        f'{attrs} contype="0" conaffinity="0" rgba="{rgba}" />'
+        for k in range(n_seg)
+    ]
+    return "\n".join(segs)
+
+
 def _trampoline_worldbody_xml() -> str:
+    """Rigid mechanical spring plate over a steel base, coil springs, and guide struts.
+
+    Keeps the exact ``plate`` body, ``spring`` slide joint, and ``floor``
+    contact box geometry/mass/inertia so physics and trained policies are
+    bit-for-bit unchanged while visually reading as a spring plate rather than
+    a fabric trampoline. The coils hang from ``plate`` (``mass="0"``) and
+    telescope around lower static pedestals capped below maximum bounce travel
+    so hardware never pokes through the top surface on heavy landings.
+    """
     h = TRAMP_HEIGHT
     half = TRAMP_SIZE / 2.0
     s = 1.0 + TRAMP_TENSION
-    c = [(-half * s, -half * s), (half * s, -half * s),
-         (half * s, half * s), (-half * s, half * s)]
-    legs = "\n".join(
-        f'        <geom name="leg{k}" type="cylinder" size="0.015" '
-        f'fromto="{x * 1.08:.6f} {y * 1.08:.6f} 0 {x:.6f} {y:.6f} {h:.6f}" '
-        f'rgba=".6 .6 .65 1" />'
-        for k, (x, y) in enumerate(c)
-    )
-    rails = "\n".join(
-        f'        <geom name="rail{k}" type="capsule" size="0.012" '
-        f'fromto="{c[k][0]:.6f} {c[k][1]:.6f} {h:.6f} '
-        f'{c[(k + 1) % 4][0]:.6f} {c[(k + 1) % 4][1]:.6f} {h:.6f}" '
-        f'rgba=".1 .3 .8 1" />'
-        for k in range(4)
-    )
     w = half * s - 0.015
     springref = PLATE_MASS * 9.81 / PLATE_K
+
+    base_z = 0.008
+    base_top = 2.0 * base_z
+    strut_top = 0.118          # clears >13 cm plate depression without poking through
+    spring_xy = 0.38
+    corners = [(-spring_xy, -spring_xy), (spring_xy, -spring_xy),
+               (spring_xy, spring_xy), (-spring_xy, spring_xy)]
+
+    feet = "\n".join(
+        f'        <geom name="plate_foot{k}" type="box" size="0.045 0.045 0.004" '
+        f'pos="{sx * (w - 0.045):.5f} {sy * (w - 0.045):.5f} 0.004" '
+        f'contype="0" conaffinity="0" rgba=".10 .11 .13 1" />'
+        for k, (sx, sy) in enumerate([(-1, -1), (1, -1), (1, 1), (-1, 1)])
+    )
+    base_seats = "\n".join(
+        f'        <geom name="base_seat{k}" type="cylinder" size="0.054 0.005" '
+        f'pos="{x:.5f} {y:.5f} {base_top + 0.003:.5f}" '
+        f'contype="0" conaffinity="0" rgba=".34 .37 .42 1" />'
+        for k, (x, y) in enumerate(corners)
+    )
+    guide_struts = "\n".join(
+        f'        <geom name="guide_strut{k}" type="cylinder" size="0.026" '
+        f'fromto="{x:.5f} {y:.5f} {base_top:.5f} {x:.5f} {y:.5f} {strut_top:.5f}" '
+        f'contype="0" conaffinity="0" rgba=".32 .35 .40 1" />'
+        for k, (x, y) in enumerate(corners)
+    )
+    center_seat = (
+        f'        <geom name="center_seat" type="cylinder" size="0.100 0.005" '
+        f'pos="0 0 {base_top + 0.003:.5f}" '
+        f'contype="0" conaffinity="0" rgba=".34 .37 .42 1" />'
+    )
+    center_damper = (
+        f'        <geom name="center_damper" type="cylinder" size="0.056" '
+        f'fromto="0 0 {base_top:.5f} 0 0 {strut_top:.5f}" '
+        f'contype="0" conaffinity="0" rgba=".26 .28 .33 1" />'
+    )
+
+    # Child visual geoms on `plate` carry mass="0" and contype/conaffinity="0"
+    # so `plate`'s mass, CoM, inertia, and top contact surface stay identical.
+    corner_coils = "\n".join(
+        _coil_spring_xml(
+            f"coil{k}", x, y, -0.132, -0.014,
+            radius=0.042, wire_r=0.0065, turns=4.5, rgba=".72 .75 .80 1", n_seg=64,
+            indent="            ", extra_attrs='mass="0"',
+        )
+        for k, (x, y) in enumerate(corners)
+    )
+    center_coil = _coil_spring_xml(
+        "coil_center", 0.0, 0.0, -0.132, -0.014,
+        radius=0.085, wire_r=0.0095, turns=4.5, rgba=".82 .50 .18 1", n_seg=72,
+        indent="            ", extra_attrs='mass="0"',
+    )
+    spring_caps = "\n".join(
+        f'            <geom name="spring_cap{k}" type="cylinder" size="0.054 0.007" '
+        f'pos="{x:.5f} {y:.5f} -0.013" '
+        f'mass="0" contype="0" conaffinity="0" rgba=".32 .35 .40 1" />'
+        for k, (x, y) in enumerate(corners)
+    )
     return (
         '    <worldbody>\n'
         '        <light pos="0 0 3.5" dir="0 0 -1" directional="true" />\n'
         '        <geom name="ground" size="0 0 0.05" pos="0 0 0" type="plane" '
         'material="groundplane" contype="1" conaffinity="1" />\n'
-        f'{legs}\n'
-        f'{rails}\n'
+        f'        <geom name="base_plate" type="box" size="{w:.6f} {w:.6f} {base_z:.5f}" '
+        f'pos="0 0 {base_z:.5f}" contype="0" conaffinity="0" rgba=".24 .27 .32 1" />\n'
+        f'{feet}\n'
+        f'{base_seats}\n'
+        f'{center_seat}\n'
+        f'{guide_struts}\n'
+        f'{center_damper}\n'
         f'        <body name="plate" pos="0 0 {h:.6f}">\n'
         f'            <joint name="spring" type="slide" axis="0 0 1" '
         f'stiffness="{PLATE_K}" damping="{PLATE_C}" springref="{springref:.8f}" />\n'
         f'            <geom name="floor" type="box" size="{w:.6f} {w:.6f} {PLATE_HALF_THICK}" '
-        f'mass="{PLATE_MASS}" solref="0.005 1" rgba=".12 .12 .14 1" />\n'
+        f'mass="{PLATE_MASS}" solref="0.005 1" rgba=".66 .69 .74 1" />\n'
+        f'            <geom name="plate_frame" type="box" size="{w - 0.008:.6f} {w - 0.008:.6f} 0.005" '
+        f'pos="0 0 -0.009" mass="0" contype="0" conaffinity="0" rgba=".30 .33 .38 1" />\n'
+        f'            <geom name="center_cap" type="cylinder" size="0.100 0.007" '
+        f'pos="0 0 -0.013" mass="0" contype="0" conaffinity="0" rgba=".32 .35 .40 1" />\n'
+        f'{corner_coils}\n'
+        f'{center_coil}\n'
+        f'{spring_caps}\n'
         '        </body>\n'
         '    </worldbody>'
     )

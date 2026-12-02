@@ -1,0 +1,34 @@
+{
+  "behavior": "trampoline_backflip",
+  "steps": 300000,
+  "weights": {
+    "bounce_apex": 12.0,
+    "bounce_bonus": 40.0,
+    "bounce_count": 4.0,
+    "early_flip": 6.0,
+    "head_straight": 0.25,
+    "flip_progress": 0.0,
+    "push_off": 0.0,
+    "head_throw": 0.0,
+    "spin_back": 0.0,
+    "tuck_spin": 0.0,
+    "landed_hold": 0.0,
+    "stuck_landing": 0.0
+  },
+  "symmetry_coef": 0.5,
+  "desired_kl": null,
+  "net_arch": "512,256,128",
+  "shared_trunk": false,
+  "n_epochs": 5,
+  "clip": null,
+  "init_from": "runs/multibounce-clean4",
+  "env": {
+    "MICRODUCK_ACTUATOR": "xml",
+    "MICRODUCK_EPISODE_S": "6",
+    "MICRODUCK_SPAWN_FAMILY_PROBS": "0.0,0.0,0.0",
+    "MICRODUCK_TB_MIN_BOUNCES": "2",
+    "MICRODUCK_TB_PREFLIP_FALL": "1",
+    "MICRODUCK_TRAMP_DR": "1",
+    "MICRODUCK_TRAMP_MAT": "cloth"
+  }
+}

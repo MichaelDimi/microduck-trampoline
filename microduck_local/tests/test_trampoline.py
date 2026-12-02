@@ -10,7 +10,7 @@ import pytest
 from microduck_local.behaviors import BEHAVIORS, BehaviorEnv, match_behavior
 from microduck_local.behaviors.trampoline import _tb_obs, _tb_update
 from microduck_local.symmetry import OBS_PERM, OBS_SIGN
-from microduck_local.trampoline_scene import PLATE_C, PLATE_K, scene_trampoline_xml
+from microduck_local.trampoline_scene import PLATE_C, PLATE_K, PLATE_MASS, scene_trampoline_xml
 
 
 def test_trampoline_scene_compiles_with_spring_plate():
@@ -22,7 +22,14 @@ def test_trampoline_scene_compiles_with_spring_plate():
     assert model.dof_damping[model.joint("spring").dofadr[0]] == pytest.approx(PLATE_C)
     # Duck freejoint + 14 servos must stay at qpos[0:21], before plate spring joint.
     assert model.joint("spring").qposadr[0] == 21
-    assert model.geom("floor").bodyid[0] == model.body("plate").id
+    plate_id = model.body("plate").id
+    assert model.geom("floor").bodyid[0] == plate_id
+    # Visual-only hardware on the plate must not change its mass or collision surface.
+    assert model.body_mass[plate_id] == pytest.approx(PLATE_MASS)
+    floor_id = model.geom("floor").id
+    for g in range(model.ngeom):
+        if model.geom_bodyid[g] == plate_id and g != floor_id:
+            assert model.geom_contype[g] == 0 and model.geom_conaffinity[g] == 0
 
 
 def test_trampoline_behavior_registration_and_matcher():
@@ -344,3 +351,59 @@ def test_calm_landed_charges_only_with_both_feet_down():
     assert T._tb_calm_landed_pen(env) < -0.5            # landed and spinning: charged
     env._gyro = np.zeros(3, dtype=np.float32)
     assert T._tb_calm_landed_pen(env) == 0.0            # landed and still: nothing
+
+
+def test_pre_flip_bounce_counter_is_mirror_invariant_and_gates_flip():
+    from microduck_local.behaviors import trampoline as T
+
+    assert OBS_PERM[55] == 55 and OBS_SIGN[55] == 1
+    env = _cloth_env(MICRODUCK_SPAWN_FAMILY_PROBS="0.0,0.0,0.0")
+    env.reset(seed=0)
+    before = float(env.body_cmd[0])
+    T._tb_obs(env)
+    assert env.body_cmd[0] == pytest.approx(before)
+    assert T._tb_flip_ready(env) is True
+
+    env.spawn_overrides["MICRODUCK_TB_MIN_BOUNCES"] = "2"
+    env.reset(seed=0)
+    assert env._tb_bounces == 0 and T._tb_flip_ready(env) is False
+    T._tb_obs(env)
+    assert env.body_cmd[0] == pytest.approx(1.0)
+    env._bf_rot = 0.8
+    assert T._tb_flip_progress(env) == 0.0
+    assert T._tb_early_flip_pen(env) < 0.0
+
+    # Lying on the head or tilting sideways never counts as a bounce or pays.
+    env._bf_rot = 0.0
+    env._step_cache.clear(); env._cache_active = True
+    try:
+        env._step_cache["head_floor"] = True
+        env._step_cache["body_floor"] = 0
+        env.foot_contact_state = {"left": False, "right": False}
+        T._tb_update(env)
+        env._tb_air_peak = 0.08
+        env._tb_trunk_peak = T._tb_stand_clearance(env) + 0.05
+        env.foot_contact_state = {"left": True, "right": True}
+        T._tb_update(env)
+        assert env._tb_bounces == 0
+        assert T._tb_bounce_count(env) == 0.0
+
+        # Two clean upright airborne -> both-feet-down cycles count down obs[55] to 0.0.
+        env._step_cache["head_floor"] = False
+        for expected_b, expected_cmd in ((1, 0.5), (2, 0.0)):
+            env.foot_contact_state = {"left": False, "right": False}
+            env._tb_was_air = True
+            env._tb_bounce_clean = True
+            env._tb_air_peak = 0.08
+            env._tb_trunk_peak = T._tb_stand_clearance(env) + 0.05
+            env.foot_contact_state = {"left": True, "right": True}
+            T._tb_update(env)
+            assert env._tb_bounces == expected_b
+            T._tb_obs(env)
+            assert env.body_cmd[0] == pytest.approx(expected_cmd)
+    finally:
+        env._cache_active = False; env._step_cache.clear()
+    assert T._tb_flip_ready(env) is True
+    env._bf_rot = 1.0
+    assert T._tb_flip_progress(env) > 0.0
+    assert T._tb_early_flip_pen(env) == 0.0
